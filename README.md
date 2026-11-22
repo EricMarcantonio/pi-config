@@ -74,7 +74,17 @@ Merge by hand instead if you already have your own `settings.json` or `mcp.json`
 
 `services/compose.yml` runs local services in Docker under one project, `pi-services`. The
 container names are fixed, so every pi session shares the same containers. Everything listens on
-`127.0.0.1` only. You need Docker running.
+`127.0.0.1` only. You need a Docker-compatible daemon running. Docker Desktop works; on macOS,
+[Colima](https://github.com/abiosoft/colima) is a lighter free option that needs no GUI:
+
+```bash
+brew install colima docker docker-compose docker-buildx
+brew services start colima   # starts the VM now and at every login
+```
+
+The Homebrew `docker-compose` and `docker-buildx` packages are CLI plugins. Add
+`"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]` to `~/.docker/config.json` so
+`docker compose` and `docker buildx` find them.
 
 ```bash
 cd ~/.pi/agent   # or wherever this repo lives

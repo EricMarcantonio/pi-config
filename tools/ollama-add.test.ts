@@ -10,6 +10,7 @@ import {
 	isChatCapable,
 	mergeModel,
 	readAddedIds,
+	resolveModelIdFrom,
 } from "../extensions/ollama-add.ts";
 
 test("cloudModelId appends :cloud to a bare catalog name", () => {
@@ -143,4 +144,20 @@ test("mergeModel creates the ollama provider when absent", () => {
 
 test("mergeModel throws on unparseable contents so callers can abort without writing", () => {
 	assert.throws(() => mergeModel("{ not json", buildModelEntry("x:cloud", { capabilities: [] })));
+});
+
+test("resolveModelId falls back to the cloud id when the name is not a known local model", async () => {
+	assert.equal(resolveModelIdFrom("glm-5.3", [], ["glm-5.3", "kimi-k3"]), "glm-5.3:cloud");
+});
+
+test("resolveModelId keeps a locally present name verbatim", async () => {
+	assert.equal(resolveModelIdFrom("qwen3-coder:30b", ["qwen3-coder:30b"], []), "qwen3-coder:30b");
+});
+
+test("resolveModelId reports unknown names", async () => {
+	assert.equal(resolveModelIdFrom("nope-nope", ["qwen3-coder:30b"], ["glm-5.3"]), "unknown");
+});
+
+test("resolveModelId prefers the local id when a name exists in both catalogues", async () => {
+	assert.equal(resolveModelIdFrom("glm-5.3", ["glm-5.3"], ["glm-5.3"]), "glm-5.3");
 });

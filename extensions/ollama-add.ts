@@ -122,3 +122,59 @@ export function mergeModel(contents: string, entry: OllamaModelEntry): string {
 	else ollama.models.push(entry);
 	return `${JSON.stringify(root, null, 2)}\n`;
 }
+
+export const OLLAMA_BASE_URL = "http://127.0.0.1:11434";
+export const CLOUD_CATALOG_URL = "https://ollama.com/api/tags";
+
+/** A name is served locally when the daemon already has it, otherwise as a cloud id. */
+export function resolveModelIdFrom(
+	name: string,
+	localNames: string[],
+	catalogNames: string[],
+): string | "unknown" {
+	if (localNames.includes(name)) return name;
+	if (catalogNames.includes(name)) return cloudModelId(name);
+	return "unknown";
+}
+
+type LocalTag = { name: string; capabilities?: string[] };
+
+export async function fetchLocalTags(signal?: AbortSignal): Promise<LocalTag[]> {
+	const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`, {
+		signal: signal ?? AbortSignal.timeout(3000),
+	});
+	if (!response.ok) throw new Error(`ollama /api/tags returned ${response.status}`);
+	const body = (await response.json()) as { models?: LocalTag[] };
+	return body.models ?? [];
+}
+
+export async function fetchCloudCatalog(signal?: AbortSignal): Promise<string[]> {
+	const response = await fetch(CLOUD_CATALOG_URL, {
+		signal: signal ?? AbortSignal.timeout(10000),
+	});
+	if (!response.ok) throw new Error(`ollama.com catalog returned ${response.status}`);
+	const body = (await response.json()) as { models?: { name?: string }[] };
+	return (body.models ?? []).flatMap((model) => (model.name ? [model.name] : []));
+}
+
+export async function showModel(id: string, signal?: AbortSignal): Promise<OllamaShowProbe> {
+	const response = await fetch(`${OLLAMA_BASE_URL}/api/show`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ model: id }),
+		signal: signal ?? AbortSignal.timeout(30000),
+	});
+	if (!response.ok) {
+		throw new Error(`ollama /api/show "${id}" returned ${response.status}: ${(await response.text()).slice(0, 200)}`);
+	}
+	return (await response.json()) as OllamaShowProbe;
+}
+
+export async function resolveModelId(name: string, signal?: AbortSignal): Promise<string | "unknown"> {
+	const [local, catalog] = await Promise.all([fetchLocalTags(signal), fetchCloudCatalog(signal)]);
+	return resolveModelIdFrom(
+		name,
+		local.map((model) => model.name),
+		catalog,
+	);
+}

@@ -75,3 +75,50 @@ export function buildModelEntry(id: string, probe: OllamaShowProbe): OllamaModel
 	}
 	return entry;
 }
+
+/** Endpoint fields used when models.json has no `ollama` provider yet. */
+export const OLLAMA_DEFAULTS = {
+	api: "openai-completions",
+	apiKey: "ollama",
+	baseUrl: "http://127.0.0.1:11434/v1",
+} as const;
+
+type ModelsFile = {
+	providers?: Record<string, { models?: OllamaModelEntry[] } & Record<string, unknown>>;
+};
+
+function parseModelsFile(contents: string): ModelsFile {
+	const root = JSON.parse(contents) as unknown;
+	if (typeof root !== "object" || root === null || Array.isArray(root)) {
+		throw new Error("models.json does not contain a JSON object");
+	}
+	return root as ModelsFile;
+}
+
+/** Model ids already registered under providers.ollama; empty when the file or list is absent. */
+export function readAddedIds(contents: string): string[] {
+	const models = parseModelsFile(contents).providers?.ollama?.models;
+	return Array.isArray(models) ? models.map((model) => model.id) : [];
+}
+
+/** A name counts as added when its raw form or its cloud id is already listed. */
+export function isAlreadyAdded(contents: string, name: string): boolean {
+	const ids = readAddedIds(contents);
+	return ids.includes(name) || ids.includes(cloudModelId(name));
+}
+
+/**
+ * Merge one entry into providers.ollama.models, replacing a model with the same id.
+ * Everything else in the document is left untouched; throws (before any write can
+ * happen) when the contents are not a parseable object.
+ */
+export function mergeModel(contents: string, entry: OllamaModelEntry): string {
+	const root = parseModelsFile(contents);
+	root.providers ??= {};
+	const ollama = (root.providers.ollama ??= { ...OLLAMA_DEFAULTS });
+	ollama.models ??= [];
+	const index = ollama.models.findIndex((model) => model.id === entry.id);
+	if (index >= 0) ollama.models[index] = entry;
+	else ollama.models.push(entry);
+	return `${JSON.stringify(root, null, 2)}\n`;
+}

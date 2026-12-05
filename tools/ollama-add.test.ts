@@ -2,10 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
 	FALLBACK_CONTEXT_WINDOW,
+	OLLAMA_DEFAULTS,
 	buildModelEntry,
 	cloudModelId,
 	contextWindowFromProbe,
+	isAlreadyAdded,
 	isChatCapable,
+	mergeModel,
+	readAddedIds,
 } from "../extensions/ollama-add.ts";
 
 test("cloudModelId appends :cloud to a bare catalog name", () => {
@@ -65,4 +69,78 @@ test("isChatCapable keeps completion models and rejects embedding or speech", ()
 	assert.equal(isChatCapable(["embedding"]), false);
 	assert.equal(isChatCapable(["speech"]), false);
 	assert.equal(isChatCapable(undefined), true);
+});
+
+const BASE = JSON.stringify(
+	{
+		providers: {
+			ollama: {
+				api: "openai-completions",
+				apiKey: "ollama",
+				baseUrl: "http://127.0.0.1:11434/v1",
+				models: [
+					{ id: "glm-5.3:cloud", contextWindow: 1048576, cost: { input: 1.4, output: 4.4, cacheRead: 0.26, cacheWrite: 0 } },
+				],
+			},
+			"llamacpp-local": {
+				baseUrl: "http://127.0.0.1:8080/v1",
+				api: "openai-completions",
+				apiKey: "local",
+				models: [{ id: "Qwen3.8-27B-Heretic" }],
+			},
+		},
+	},
+	null,
+	2,
+);
+
+test("readAddedIds lists ollama model ids only", () => {
+	assert.deepEqual(readAddedIds(BASE), ["glm-5.3:cloud"]);
+	assert.deepEqual(readAddedIds("{}"), []);
+});
+
+test("mergeModel appends a new entry and preserves everything else", () => {
+	const out = mergeModel(
+		BASE,
+		buildModelEntry("kimi-k3.1-pro:cloud", { capabilities: ["completion"], model_info: { "k.context_length": 131072 } }),
+	);
+	const parsed = JSON.parse(out);
+	assert.deepEqual(
+		parsed.providers.ollama.models.map((m: { id: string }) => m.id),
+		["glm-5.3:cloud", "kimi-k3.1-pro:cloud"],
+	);
+	assert.equal(parsed.providers.ollama.models[0].cost.input, 1.4);
+	assert.deepEqual(parsed.providers["llamacpp-local"], JSON.parse(BASE).providers["llamacpp-local"]);
+	assert.ok(out.endsWith("\n"));
+	assert.equal(out, `${JSON.stringify(parsed, null, 2)}\n`);
+});
+
+test("mergeModel replaces an existing id in place instead of duplicating", () => {
+	const out = mergeModel(
+		BASE,
+		buildModelEntry("glm-5.3:cloud", { capabilities: ["completion", "thinking"], model_info: { "g.context_length": 999 } }),
+	);
+	const models = JSON.parse(out).providers.ollama.models;
+	assert.equal(models.length, 1);
+	assert.equal(models[0].contextWindow, 999);
+	assert.deepEqual(models[0].cost, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+});
+
+test("isAlreadyAdded matches the raw name and its cloud id", () => {
+	assert.equal(isAlreadyAdded(BASE, "glm-5.3:cloud"), true);
+	assert.equal(isAlreadyAdded(BASE, "glm-5.3"), true);
+	assert.equal(isAlreadyAdded(BASE, "kimi-k3"), false);
+	assert.equal(isAlreadyAdded("{}", "glm-5.3"), false);
+});
+
+test("mergeModel creates the ollama provider when absent", () => {
+	const out = mergeModel("{}", buildModelEntry("x:cloud", { capabilities: ["completion"], model_info: {} }));
+	assert.deepEqual(JSON.parse(out).providers.ollama, {
+		...OLLAMA_DEFAULTS,
+		models: [buildModelEntry("x:cloud", { capabilities: ["completion"], model_info: {} })],
+	});
+});
+
+test("mergeModel throws on unparseable contents so callers can abort without writing", () => {
+	assert.throws(() => mergeModel("{ not json", buildModelEntry("x:cloud", { capabilities: [] })));
 });

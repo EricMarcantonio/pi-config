@@ -151,7 +151,9 @@ export function resolveModelIdFrom(
 	if (localNames.includes(name)) return name;
 	const localBase = localNames.find((local) => local.split(":")[0] === name);
 	if (localBase) return localBase;
-	if (catalogNames.includes(name)) return cloudModelId(name);
+	// Accept a pasted cloud id (`glm-5.3:cloud`) as well as the bare catalog name.
+	const catalogName = name.endsWith(":cloud") ? name.slice(0, -":cloud".length) : name;
+	if (catalogNames.includes(catalogName)) return cloudModelId(catalogName);
 	return "unknown";
 }
 

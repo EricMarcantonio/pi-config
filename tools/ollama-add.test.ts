@@ -196,3 +196,8 @@ test("notYetAdded drops names whose cloud id or legacy -cloud id is already list
 	assert.deepEqual(notYetAdded(LEGACY_CLOUD, ["deepseek-v4.1-flash:1017", "glm-5.3"]), ["glm-5.3"]);
 	assert.deepEqual(notYetAdded(BASE, ["glm-5.3", "kimi-k3"]), ["kimi-k3"]);
 });
+
+test("resolveModelIdFrom accepts a pasted :cloud id", () => {
+	assert.equal(resolveModelIdFrom("glm-5.3:cloud", [], ["glm-5.3"]), "glm-5.3:cloud");
+	assert.equal(resolveModelIdFrom("deepseek-v4.1-flash:1017:cloud", [], ["deepseek-v4.1-flash:1017"]), "deepseek-v4.1-flash:1017:cloud");
+});

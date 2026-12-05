@@ -14,6 +14,11 @@
  * touched — every other provider and key in the file is preserved.
  */
 
+import { readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+
 export type OllamaShowProbe = { capabilities?: string[]; model_info?: Record<string, unknown> };
 
 export type OllamaModelEntry = {
@@ -101,10 +106,21 @@ export function readAddedIds(contents: string): string[] {
 	return Array.isArray(models) ? models.map((model) => model.id) : [];
 }
 
-/** A name counts as added when its raw form or its cloud id is already listed. */
+/**
+ * A name counts as added when its raw form, its cloud id, or the older `-cloud`
+ * spelling is already listed — otherwise the candidate list offers a model twice.
+ */
 export function isAlreadyAdded(contents: string, name: string): boolean {
 	const ids = readAddedIds(contents);
-	return ids.includes(name) || ids.includes(cloudModelId(name));
+	return ids.includes(name) || ids.includes(cloudModelId(name)) || ids.includes(`${name}-cloud`);
+}
+
+/** Candidate names that are not in models.json yet, under any of the cloud id spellings. */
+export function notYetAdded(contents: string, names: string[]): string[] {
+	const ids = readAddedIds(contents);
+	return names.filter(
+		(name) => !ids.includes(name) && !ids.includes(cloudModelId(name)) && !ids.includes(`${name}-cloud`),
+	);
 }
 
 /**
@@ -133,6 +149,8 @@ export function resolveModelIdFrom(
 	catalogNames: string[],
 ): string | "unknown" {
 	if (localNames.includes(name)) return name;
+	const localBase = localNames.find((local) => local.split(":")[0] === name);
+	if (localBase) return localBase;
 	if (catalogNames.includes(name)) return cloudModelId(name);
 	return "unknown";
 }
@@ -177,4 +195,86 @@ export async function resolveModelId(name: string, signal?: AbortSignal): Promis
 		local.map((model) => model.name),
 		catalog,
 	);
+}
+
+const HOME = process.env.HOME || process.env.USERPROFILE || homedir();
+const CONFIG_DIR = process.env.PI_CODING_AGENT_DIR || join(HOME, ".pi", "agent");
+const MODELS_PATH = join(CONFIG_DIR, "models.json");
+
+function readModelsFile(): string {
+	try {
+		return readFileSync(MODELS_PATH, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return "{}";
+		throw error;
+	}
+}
+
+function formatNames(names: string[]): string {
+	const shown = names.slice(0, 12).join(", ");
+	return names.length > 12 ? `${shown}, +${names.length - 12} more` : shown;
+}
+
+async function listCandidates(ctx: ExtensionCommandContext): Promise<void> {
+	const existing = readModelsFile();
+	const added = readAddedIds(existing);
+	const [local, catalog] = await Promise.all([fetchLocalTags(), fetchCloudCatalog()]);
+	const localNames = notYetAdded(
+		existing,
+		local.filter((model) => isChatCapable(model.capabilities)).map((model) => model.name),
+	);
+	const cloudNames = notYetAdded(existing, catalog);
+	const parts = [`Already added ${added.length}.`];
+	if (localNames.length) parts.push(`Local: ${formatNames(localNames)}`);
+	if (cloudNames.length) parts.push(`Cloud: ${formatNames(cloudNames)}`);
+	ctx.ui.notify(parts.join(" "), "info");
+}
+
+async function addModel(name: string, ctx: ExtensionCommandContext): Promise<void> {
+	try {
+		const existing = readModelsFile();
+		if (isAlreadyAdded(existing, name)) {
+			ctx.ui.notify(`${name} is already in models.json`, "info");
+			return;
+		}
+
+		const id = await resolveModelId(name, AbortSignal.timeout(30000));
+		if (id === "unknown") {
+			ctx.ui.notify(`No Ollama model matches "${name}" (tried local tags and ollama.com).`, "error");
+			return;
+		}
+
+		const probe = await showModel(id, AbortSignal.timeout(30000));
+		if (!isChatCapable(probe.capabilities)) {
+			ctx.ui.notify(`"${id}" is not a chat model (capabilities: ${(probe.capabilities ?? []).join(", ")})`, "error");
+			return;
+		}
+
+		const entry = buildModelEntry(id, probe);
+		writeFileSync(MODELS_PATH, mergeModel(existing, entry), "utf8");
+		const costNote = id.endsWith(":cloud") ? " — cost reports as $0 until you add a price to models.json" : "";
+		// No ctx.reload(): opening /model re-reads models.json, and reloading the extension
+		// runtime here raises a stale-ctx error after every successful add.
+		ctx.ui.notify(`Added ${id} (context ${entry.contextWindow})${costNote} — open /model to use it`, "info");
+	} catch (error) {
+		ctx.ui.notify(`ollama-add failed: ${(error as Error).message}`, "error");
+	}
+}
+
+export default function (pi: ExtensionAPI) {
+	pi.registerCommand("ollama-add", {
+		description: "Add an Ollama model to models.json (no argument lists candidates)",
+		handler: async (args, ctx) => {
+			const name = args.trim();
+			if (!name) {
+				try {
+					await listCandidates(ctx);
+				} catch (error) {
+					ctx.ui.notify(`ollama-add failed: ${(error as Error).message}`, "error");
+				}
+				return;
+			}
+			await addModel(name, ctx);
+		},
+	});
 }

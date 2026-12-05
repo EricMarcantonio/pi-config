@@ -9,6 +9,7 @@ import {
 	isAlreadyAdded,
 	isChatCapable,
 	mergeModel,
+	notYetAdded,
 	readAddedIds,
 	resolveModelIdFrom,
 } from "../extensions/ollama-add.ts";
@@ -160,4 +161,38 @@ test("resolveModelId reports unknown names", async () => {
 
 test("resolveModelId prefers the local id when a name exists in both catalogues", async () => {
 	assert.equal(resolveModelIdFrom("glm-5.3", ["glm-5.3"], ["glm-5.3"]), "glm-5.3");
+});
+
+const LEGACY_CLOUD = JSON.stringify(
+	{
+		providers: {
+			ollama: {
+				api: "openai-completions",
+				apiKey: "ollama",
+				baseUrl: "http://127.0.0.1:11434/v1",
+				models: [
+					{ id: "deepseek-v4.1-flash:1017-cloud", contextWindow: 1048576, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+				],
+			},
+		},
+	},
+	null,
+	2,
+);
+
+test("isAlreadyAdded recognises the legacy -cloud id for the same catalog name", () => {
+	assert.equal(isAlreadyAdded(LEGACY_CLOUD, "deepseek-v4.1-flash:1017"), true);
+});
+
+test("resolveModelIdFrom matches a local model by its base name", () => {
+	assert.equal(resolveModelIdFrom("phonon", ["phonon:latest"], []), "phonon:latest");
+});
+
+test("resolveModelIdFrom still reports unknown when only the base name is close to a cloud model", () => {
+	assert.equal(resolveModelIdFrom("glm", [], ["glm-5.3"]), "unknown");
+});
+
+test("notYetAdded drops names whose cloud id or legacy -cloud id is already listed", () => {
+	assert.deepEqual(notYetAdded(LEGACY_CLOUD, ["deepseek-v4.1-flash:1017", "glm-5.3"]), ["glm-5.3"]);
+	assert.deepEqual(notYetAdded(BASE, ["glm-5.3", "kimi-k3"]), ["kimi-k3"]);
 });

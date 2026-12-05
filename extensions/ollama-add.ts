@@ -7,11 +7,11 @@
  * the `ollama` provider, so a new model is one command instead of a config edit.
  *
  *   /ollama-add                list pulled + cloud models that are not added yet
- *   /ollama-add <model>        add that model and reload pi
+ *   /ollama-add <model>        add that model; open /model to use it
  *
- * Cloud models get `cost: 0` because Ollama exposes no pricing; edit models.json
- * by hand if the footer cost should be accurate. Only providers.ollama.models is
- * touched — every other provider and key in the file is preserved.
+ * Cloud costs come from https://ollama.com/pricing (standard rates, not off-peak)
+ * and context windows/capabilities from POST /api/show. Only
+ * providers.ollama.models is touched — every other provider and key is preserved.
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
@@ -21,14 +21,19 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 
 export type OllamaShowProbe = { capabilities?: string[]; model_info?: Record<string, unknown> };
 
+export type OllamaCost = { input: number; output: number; cacheRead: number; cacheWrite: number };
+
 export type OllamaModelEntry = {
 	id: string;
 	contextWindow: number;
 	reasoning?: true;
 	thinkingLevelMap?: Record<string, string | null>;
 	input?: ("text" | "image")[];
-	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+	cost: OllamaCost;
 };
+
+/** Local models are free; used when no cloud price is published. */
+export const FREE_COST: OllamaCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 /** Context window assumed when /api/show does not report one. */
 export const FALLBACK_CONTEXT_WINDOW = 32768;
@@ -66,12 +71,16 @@ export function isChatCapable(capabilities: string[] | undefined): boolean {
 	return capabilities === undefined || capabilities.includes("completion");
 }
 
-export function buildModelEntry(id: string, probe: OllamaShowProbe): OllamaModelEntry {
+export function buildModelEntry(
+	id: string,
+	probe: OllamaShowProbe,
+	cost: OllamaCost = FREE_COST,
+): OllamaModelEntry {
 	const capabilities = probe.capabilities ?? [];
 	const entry: OllamaModelEntry = {
 		id,
 		contextWindow: contextWindowFromProbe(probe) ?? FALLBACK_CONTEXT_WINDOW,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		cost: { ...cost },
 	};
 	if (capabilities.includes("vision")) entry.input = ["text", "image"];
 	if (capabilities.includes("thinking")) {
@@ -137,6 +146,64 @@ export function mergeModel(contents: string, entry: OllamaModelEntry): string {
 	if (index >= 0) ollama.models[index] = entry;
 	else ollama.models.push(entry);
 	return `${JSON.stringify(root, null, 2)}\n`;
+}
+
+export const PRICING_URL = "https://ollama.com/pricing";
+
+function cellText(cell: string): string {
+	return cell
+		.replace(/<[^>]+>/g, "")
+		.replace(/&amp;/g, "&")
+		.replace(/&#36;/g, "$")
+		.trim();
+}
+
+function priceValue(cell: string): number | undefined {
+	const match = /^\$([0-9][0-9,]*(?:\.[0-9]+)?)$/.exec(cell);
+	return match ? Number.parseFloat(match[1].replace(/,/g, "")) : undefined;
+}
+
+/**
+ * Parse the "Model pricing" table on ollama.com/pricing. Off-peak rows and rows
+ * without both input and output prices are skipped — standard rates only.
+ */
+export function parsePricing(html: string): Record<string, OllamaCost> {
+	const table: Record<string, OllamaCost> = {};
+	for (const row of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+		const cells = [...row[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((cell) => cellText(cell[1]));
+		if (cells.length < 4) continue;
+		const [model, inputCell, cacheCell, outputCell] = cells;
+		if (!model || /\(Off-Peak\)/i.test(model)) continue;
+		const input = priceValue(inputCell);
+		const output = priceValue(outputCell);
+		if (input === undefined || output === undefined) continue;
+		table[model] = { input, output, cacheRead: priceValue(cacheCell) ?? 0, cacheWrite: 0 };
+	}
+	return table;
+}
+
+/**
+ * Match a model id to the pricing table. Cloud ids are `<name>:cloud` (or the
+ * legacy `<name>-cloud`); names with a tag fall back to their base name, so
+ * `deepseek-v4.1-flash:1017-cloud` uses the published `deepseek-v4.1-flash` rate.
+ */
+export function costForModel(id: string, pricing: Record<string, OllamaCost>): OllamaCost | undefined {
+	let name = id;
+	if (name.endsWith(":cloud")) name = name.slice(0, -":cloud".length);
+	else if (name.endsWith("-cloud")) name = name.slice(0, -"-cloud".length);
+	const direct = pricing[name];
+	if (direct) return { ...direct };
+	// `deepseek-v4.1-flash:1017` uses the published `deepseek-v4.1-flash` rate.
+	const base = Object.keys(pricing)
+		.filter((candidate) => name.startsWith(`${candidate}:`))
+		.sort((a, b) => b.length - a.length)[0];
+	return base ? { ...pricing[base] } : undefined;
+}
+
+export async function fetchPricing(signal?: AbortSignal): Promise<Record<string, OllamaCost>> {
+	const response = await fetch(PRICING_URL, { signal: signal ?? AbortSignal.timeout(10000) });
+	if (!response.ok) throw new Error(`ollama.com/pricing returned ${response.status}`);
+	return parsePricing(await response.text());
 }
 
 export const OLLAMA_BASE_URL = "http://127.0.0.1:11434";
@@ -252,12 +319,24 @@ async function addModel(name: string, ctx: ExtensionCommandContext): Promise<voi
 			return;
 		}
 
-		const entry = buildModelEntry(id, probe);
+		const isCloud = id.endsWith(":cloud") || id.endsWith("-cloud");
+		let cost = FREE_COST;
+		let priceNote = "";
+		if (isCloud) {
+			const published = costForModel(id, await fetchPricing(AbortSignal.timeout(10000)).catch(() => ({})));
+			if (published) {
+				cost = published;
+				priceNote = ` — $${cost.input}/M in, $${cost.output}/M out`;
+			} else {
+				priceNote = " — price not published, cost reports as $0";
+			}
+		}
+
+		const entry = buildModelEntry(id, probe, cost);
 		writeFileSync(MODELS_PATH, mergeModel(existing, entry), "utf8");
-		const costNote = id.endsWith(":cloud") ? " — cost reports as $0 until you add a price to models.json" : "";
 		// No ctx.reload(): opening /model re-reads models.json, and reloading the extension
 		// runtime here raises a stale-ctx error after every successful add.
-		ctx.ui.notify(`Added ${id} (context ${entry.contextWindow})${costNote} — open /model to use it`, "info");
+		ctx.ui.notify(`Added ${id} (context ${entry.contextWindow})${priceNote} — open /model to use it`, "info");
 	} catch (error) {
 		ctx.ui.notify(`ollama-add failed: ${(error as Error).message}`, "error");
 	}

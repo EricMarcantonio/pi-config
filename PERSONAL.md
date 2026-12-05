@@ -9,8 +9,14 @@ git switch main && git pull && git switch eric && git rebase main
 
 What this branch adds:
 
-- MCP servers `home-assistant`, `freecad`, `homedepot`, `blender`, `wordcraft`, `figcraft` and
-  `rea` in `mcp.json`. They point at paths on my Mac.
+- MCP servers `home-assistant`, `freecad`, `blender`, `wordcraft`, `figcraft` and `rea` in
+  `mcp.json`. They point at paths on my Mac. (`homedepot` was removed: its server lives in a
+  machine-local clone that is not present, and `mcp_homedepot` is not published as a package; the
+  catalogue skill prices from its cache without it.)
+- The ECC package comes from the `marcantonio-dev/ECC` mirror, pinned to the full commit on its
+  `vetted` branch like every third-party package — see [ECC pin](#ecc-pin) below.
+- Package filters that keep exactly one copy of every skill and prompt (see
+  [One name, one file](#one-name-one-file)).
 - The full `EricMarcantonio/skills` package (woodbuild, freecad, homedepot and the rest), not
   filtered to clean-code.
 - `obra/superpowers`, `pi-graft` and my `pi-ecc` package, plus the `tools/pi-ecc` launcher.
@@ -24,9 +30,58 @@ or `pi-claude-bridge`.
 
 The notes below are the original setup notes for those extras.
 
+## ECC pin
+
+`settings.json` installs ECC as `git:github.com/marcantonio-dev/ECC@<full sha on vetted>`, which is
+the same rule as every other third-party package in [README § Mirrors](README.md#mirrors): upstream
+`affaan-m/ECC` → fork `marcantonio-dev/ECC` → `vetted` branch, advanced only by
+`marcantonio-dev/mirror-control` after a one-week cooldown, then carried here by the weekly
+`Bump mirror pins` PR that rewrites `settings.json`. Do not point ECC at a hand-made mirror or at
+`main`: `main` is ahead of what the cooldown has cleared.
+
+The current pin, `c05b2d6` (2026-10-01), is the `vetted` tip; `main` is `8abdf32` (2026-11-16) and
+will arrive on its own. To take a pin early, run the workflow by hand
+(`gh workflow run bump-mirror-pins.yml`) and merge the PR it opens.
+
+## One name, one file
+
+Pi's startup diagnostics report a collision for every skill, prompt, extension or theme name
+declared by two packages, and it does that even when the two files are identical. Three filters in
+`settings.json` keep the set unique:
+
+| Name | Loaded from | Filtered out |
+|---|---|---|
+| `clean-code` | `pi-ecc` (pi-tuned copy; the design in pi-ecc's own README) | `!plugins/clean-code/skills/clean-code` in the `skills` package |
+| `continuous-learning`, `eval-harness`, `security-review`, `strategic-compact` | `marcantonio-dev/ECC` (superset of pi-ecc's re-cut) | `!skills/<name>` in `pi-ecc` |
+| `/build-fix`, `/checkpoint`, `/learn`, `/refactor-clean`, `/update-docs` | `marcantonio-dev/ECC/commands` | `!prompts/<name>.md` in `pi-ecc` |
+
+`pi-ecc` keeps what nothing else provides: its session-memory + compaction-hint extension, its
+`/e2e` `/eval` `/verify` prompts, and its six subagents. Verify with:
+
+```bash
+pi --print --tools read "list every skill"      # or the diagnostics at startup
+```
+
+A new ECC pin can add a skill or command that collides again: the collision line names the winner
+and the loser, and the fix is one more `!path` entry on `pi-ecc` (keep ECC as the winner) or on ECC
+(keep pi-ecc's).
+
 ## Setup notes
 
-- **Home Depot MCP**: `mcp.json` points at `mcp-servers/mcp_homedepot/dist/index.js`, which is a machine-local clone and is gitignored. To restore on a new machine:
+- **Home Assistant MCP**: `~/.local/bin/ha-mcp-proxy` reads the long-lived token from 1Password
+  (`op://Private/HA Long Lived Key/password`) and speaks streamable HTTP to the HA MCP integration
+  at the tailnet name `home-assistant.tailfda13f.ts.net:8123` (the tailnet IP changes). It exports
+  `mcp==1.12.4` and `pydantic<2.12` because mcp-proxy's release fails on newer versions with
+  `ImportError: cannot import name 'request_ctx'` / `eval_type_backport`. `op` needs a CLI session:
+  with no session the proxy exits immediately with `run 'op signin'` instead of hanging on an
+  authorization prompt stdio can never answer.
+- **Excalidraw MCP**: `~/.local/bin/excalidraw-mcp` starts Docker Desktop if the daemon is down
+  (up to 120 s), creates the `pi-services` network, builds the two excalidraw images when they are
+  missing, brings up the canvas container, then `exec`s `docker run -i --rm --pull never`. `mcp.json`
+  just calls that wrapper, so a session no longer reports a failed server merely because Docker was
+  not running.
+- **Home Depot MCP** (removed from `mcp.json`): it pointed at `mcp-servers/mcp_homedepot/dist/index.js`,
+  a machine-local clone that is gitignored and absent here. To restore on a new machine:
   ```bash
   git clone https://github.com/sstepanovvl/mcp_homedepot.git ~/.pi/agent/mcp-servers/mcp_homedepot
   cd ~/.pi/agent/mcp-servers/mcp_homedepot && npm install && npm run build
@@ -68,11 +123,14 @@ The notes below are the original setup notes for those extras.
   `out/` live outside this repo in `~/Documents/woodbuild/<slug>/` (the convention
   `building-from-reference` owns). Not versioned.
 - **Ollama models**: `models.json` points at `http://127.0.0.1:11434/v1` with `apiKey: "ollama"`. Change `baseUrl` if your Ollama isn't local. All model ids use the `:cloud` suffix.
-- **Costs** are USD per 1M tokens, off-peak rates only (pi has no time-of-day pricing; Ollama peak, Mon–Fri 12–18 UTC, is ~2×).
-- **Context windows** come from `ollama show <model>`.
-- **Vision / image input**: pi only forwards image attachments to models whose `models.json` entry lists `"input": ["text", "image"]`. Without it the model silently receives text only. Verified by an image probe (prompt tokens 31 → 340 when an image is attached): image-capable are `deepseek-v4.1-flash:cloud` and `kimi-k3:cloud`; `deepseek-v4-flash:cloud` and `deepseek-v4-pro:cloud` reject images with HTTP 400. Regenerating `models.json` can drop the `input` field, so re-add it if attachments stop reaching the model.
-- **MCP servers**: `mcp.json` configures MCP servers for pi's built-in MCP support (global scope, applies to all projects; no extension package needed). Stdio servers: `home-assistant`, `freecad`, `homedepot`, `blender`, `wordcraft`, `figcraft`, `rea`, plus `excalidraw` from `main`. Servers connect at session start; a slow server's tools appear once it connects. `freecad` (`uvx freecad-mcp`) bridges to a running FreeCAD instance over its RPC socket (default port 9875); tools register as `mcp__freecad__*` (17: `create_document`, `create_object`, `edit_object`, `delete_object`, `execute_code`, `execute_code_async`, `execute_code_headless`, `get_async_status`, `get_view`, `insert_part_from_library`, `get_objects`, `get_object`, `get_parts_list`, `reload_document`, `list_documents`, `get_rpc_status`, `run_fem_analysis`); inspect with `/mcp` or `pi mcp list`.
-  `homedepot` is reached by the engine through the
+- **Costs** are USD per 1M tokens at Ollama's standard rates from `ollama.com/pricing` (pi has no
+  time-of-day pricing). `/ollama-add` fetches published prices; off-peak rows are skipped so the
+  footer does not underestimate. Models without a published price get `cost: 0`.
+- **Context windows**, vision, and thinking flags come from Ollama's `POST /api/show`.
+- **Vision / image input**: pi only forwards image attachments to models whose `models.json` entry lists `"input": ["text", "image"]`. Without it the model silently receives text only. Current image-capable cloud models: `deepseek-v4.1-flash:cloud`, `deepseek-v4.1-flash:1017-cloud`, `glm-5.3-flash:cloud`, `kimi-k3.1-pro:cloud`, `minimax-m3:cloud`. Regenerating `models.json` can drop the `input` field, so re-add it if attachments stop reaching the model.
+- **MCP servers**: `mcp.json` configures MCP servers for pi's built-in MCP support (global scope, applies to all projects; no extension package needed). Stdio servers: `home-assistant`, `freecad`, `blender`, `wordcraft`, `figcraft`, `rea`, plus `excalidraw`. Servers connect at session start; a slow server's tools appear once it connects. `freecad` (`uvx freecad-mcp`) bridges to a running FreeCAD instance over its RPC socket (default port 9875); tools register as `mcp__freecad__*` (17: `create_document`, `create_object`, `edit_object`, `delete_object`, `execute_code`, `execute_code_async`, `execute_code_headless`, `get_async_status`, `get_view`, `insert_part_from_library`, `get_objects`, `get_object`, `get_parts_list`, `reload_document`, `list_documents`, `get_rpc_status`, `run_fem_analysis`); inspect with `/mcp` or `pi mcp list`.
+  `excalidraw` runs through `~/.local/bin/excalidraw-mcp`, which starts Docker Desktop and the canvas
+  before `docker run`. `homedepot` was removed; the engine reaches the catalogue through the
   `plugins/homedepot/skills/homedepot-catalogue/scripts/homedepot_adapter.py` inside
   the installed package clone (`--adapter`); without it the engine prices from the
   cache only and reports tax as zero.

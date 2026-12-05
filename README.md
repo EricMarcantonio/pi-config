@@ -16,7 +16,9 @@ one.
 | `mcp.json` | MCP servers: `excalidraw` (diagram canvas), run from a Docker image built from its mirror |
 | `services/` | Docker Compose services shared by every pi session: SearXNG and the excalidraw canvas |
 | `extensions/wordy-footer.ts` | replaces the symbol footer with words |
+| `extensions/ollama-add.ts` | `/ollama-add <model>` adds a local or cloud Ollama model to `models.json` with metadata probed from `/api/show` |
 | `caveman.json` | settings for the terse-reply package |
+| `tools/handy` | builds and installs Handy (dictation) from its mirror pin; `handy keys` repairs the hotkey backend |
 | `.github/` | weekly mirror-pin bump workflow and Dependabot config |
 
 Packages installed from `settings.json`. Third-party packages come from mirrors in my `marcantonio-dev` org, pinned to a
@@ -87,10 +89,15 @@ The Homebrew `docker-compose` and `docker-buildx` packages are CLI plugins. Add
 `docker compose` and `docker buildx` find them.
 
 ```bash
-cd ~/.pi/agent   # or wherever this repo lives
+cd ~/pi-config   # or wherever this repo lives
 docker compose -f services/compose.yml --profile build-only build   # excalidraw images, from the mirror
 docker compose -f services/compose.yml up -d searxng excalidraw-canvas
 ```
+
+This is the one-time setup. At session start the `excalidraw` MCP entry does not call `docker`
+directly: it runs a launcher (`~/.local/bin/excalidraw-mcp`) that starts Docker Desktop when the
+daemon is down, creates the network, builds the images if they are missing, brings up the canvas and
+only then execs the server — so a cold machine no longer reports the server as failed.
 
 - **SearXNG** (`pi-searxng`, http://127.0.0.1:8888) backs `web_search`. DuckDuckGo blocks scrapers,
   and a local SearXNG searches from this machine's own IP. `settings.json` points pi-code at it with
@@ -100,8 +107,9 @@ docker compose -f services/compose.yml up -d searxng excalidraw-canvas
 - **Excalidraw canvas** (`pi-excalidraw-canvas`, http://127.0.0.1:3000) is the live canvas the
   `excalidraw` MCP server draws on. Both images are built from
   [`marcantonio-dev/mcp_excalidraw`](https://github.com/marcantonio-dev/mcp_excalidraw) at a pinned
-  commit with its lockfile (`npm ci`). `mcp.json` runs the MCP server with `docker run --pull never`,
-  so it only ever uses the local build. After a `Bump mirror pins` PR moves the commit, rebuild.
+  commit with its lockfile (`npm ci`). `mcp.json` runs the MCP server through
+  `~/.local/bin/excalidraw-mcp` with `docker run --pull never`, so it only ever uses the local build.
+  After a `Bump mirror pins` PR moves the commit, rebuild.
 
 No web tool spends model tokens: `webFetch.prompt` is off, so `web_fetch` returns pages as
 markdown, and search goes to SearXNG rather than a paid search API.
@@ -126,12 +134,19 @@ ships its native binaries, so npm's integrity check covers them. Recent npm skip
 
 - **Models**: `models.json` points at `http://127.0.0.1:11434/v1` with `apiKey: "ollama"`. Change
   `baseUrl` if Ollama isn't local. Every model id uses the `:cloud` suffix.
-- **Costs** are USD per 1M tokens at off-peak rates. pi has no time-of-day pricing; Ollama's peak
-  (Mon–Fri 12–18 UTC) is about 2×.
-- **Context windows** come from `ollama show <model>`.
+- **New models**: run `/ollama-add <model>` in pi instead of editing the list. `/ollama-add` with
+  no argument lists pulled models and the ollama.com cloud catalog that are not added yet. Metadata
+  (context window, vision, thinking) comes from `POST /api/show`, and published cloud prices from
+  [ollama.com/pricing](https://ollama.com/pricing); then open `/model` to use it.
+- **Costs** are USD per 1M tokens at Ollama's standard rates. Off-peak rows are deliberately
+  skipped because pi has no time-of-day pricing; that means the footer can overstate actual cost
+  during Ollama's off-peak hours. `cacheRead` is the published cached-input rate; Ollama publishes
+  no cache-write rate. Models with no published price get `cost: 0`.
+- **Context windows**, vision, and thinking flags come from Ollama's `POST /api/show`.
 - **Images**: pi only sends image attachments to models whose `models.json` entry lists
-  `"input": ["text", "image"]`. Here that's `deepseek-v4.1-flash:cloud` and `kimi-k3:cloud`.
-  Regenerating `models.json` can drop the field.
+  `"input": ["text", "image"]`. Here that's `deepseek-v4.1-flash:cloud`,
+  `deepseek-v4.1-flash:1017-cloud`, `glm-5.3-flash:cloud`, `kimi-k3.1-pro:cloud`, and
+  `minimax-m3:cloud`. Regenerating `models.json` can drop the field.
 - **ECC** is large (hundreds of skills and commands). Its hooks can be tuned with
   `ECC_HOOK_PROFILE` and `ECC_DISABLED_HOOKS`; see its `.pi/README.md`.
 - **Footer**: toggle the wordy footer with `/footer-words`; the choice is saved to
@@ -155,3 +170,31 @@ To add a package: fork it into the org (see the `mirror-control` README), then a
 `settings.json` as `git:github.com/marcantonio-dev/<repo>@<full sha on vetted>`.
 
 My own repos (`pi-code`, `skills`) aren't mirrored or pinned and load from their default branch.
+
+### Apps built from source
+
+A GUI app can't load from a pin, so Handy is compiled from its mirror instead of installed from a
+cask: `tools/handy build` checks out the pinned commit, builds the Tauri bundle and installs
+`/Applications/Handy.app`.
+
+- Mirror `marcantonio-dev/Handy` (fork of `cjpais/Handy`), `vetted` at `aca8985` — release v0.10.1.
+  The clone lives at `git/github.com/marcantonio-dev/Handy`; `mirror-control` adopts the fork on its
+  next weekly run and moves `vetted` under the usual cooldown.
+- The pin is the `PIN=` line in `tools/handy`, and it is the only thing a bump changes:
+  `tools/handy check` → edit `PIN` → `tools/handy build`. Never build `main`, and never take Handy's
+  own updater: `createUpdaterArtifacts` is disabled because signing an updater artifact needs
+  upstream's release private key, which a local build must not hold.
+- Local builds are ad-hoc signed (`Signature=adhoc`, no Team ID) because this Mac has no Developer ID
+  certificate. `spctl` rejects such a bundle for downloads, but a locally built bundle has no
+  `com.apple.quarantine` xattr and launches normally. Every rebuild is a new code identity, so
+  `build` runs `tccutil reset Accessibility com.pais.handy` and the app re-prompts on next launch;
+  microphone permission survives.
+- **Hotkey backend trap:** Handy's native hotkey backend (`handy_keys`) needs Accessibility, and when
+  it cannot start it *persists* its Tauri fallback to `settings_store.json`. That fallback cannot
+  register `fn` (`The 'fn' key is not supported by Tauri global shortcuts`) and cannot unregister it
+  either (`change_binding error`), so holding the hotkey does nothing and the settings UI errors out.
+  `tools/handy build` clears the fallback before launching, and `tools/handy keys` clears it and
+  restarts after Accessibility is granted — that is the fix, not a rebind.
+- Apple Intelligence (FoundationModels) is stubbed: this Mac has Command Line Tools, not full Xcode.
+  Run `sudo xcode-select -s /Applications/Xcode.app` first if that feature is wanted.
+- Build deps: `bun` and Rust stable (both Homebrew/rustup) plus Command Line Tools.

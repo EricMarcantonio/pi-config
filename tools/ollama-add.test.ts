@@ -2,10 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
 	FALLBACK_CONTEXT_WINDOW,
+	FREE_COST,
 	OLLAMA_DEFAULTS,
 	buildModelEntry,
 	cloudModelId,
 	contextWindowFromProbe,
+	costForModel,
+	parsePricing,
 	isAlreadyAdded,
 	isChatCapable,
 	mergeModel,
@@ -200,4 +203,41 @@ test("notYetAdded drops names whose cloud id or legacy -cloud id is already list
 test("resolveModelIdFrom accepts a pasted :cloud id", () => {
 	assert.equal(resolveModelIdFrom("glm-5.3:cloud", [], ["glm-5.3"]), "glm-5.3:cloud");
 	assert.equal(resolveModelIdFrom("deepseek-v4.1-flash:1017:cloud", [], ["deepseek-v4.1-flash:1017"]), "deepseek-v4.1-flash:1017:cloud");
+});
+
+const PRICING_HTML = `<table><tbody>
+<tr><td class="x"><a href="/library/deepseek-v4.1-flash">deepseek-v4.1-flash</a></td><td class="x">$0.30</td><td class="x">$0.006</td><td class="x">$1.20</td></tr>
+<tr><td class="x"><a href="/library/deepseek-v4.1-flash">deepseek-v4.1-flash (Off-Peak)</a></td><td class="x">$0.15</td><td class="x">$0.003</td><td class="x">$0.60</td></tr>
+<tr><td class="x"><a href="/library/gpt-oss">gpt-oss:120b</a></td><td class="x">$0.15</td><td class="x">$0.014</td><td class="x">$0.60</td></tr>
+<tr><td class="x"><a href="/library/clef">clef</a></td><td class="x">$0.24</td><td class="x">-</td><td class="x">-</td></tr>
+</tbody></table>`;
+
+test("parsePricing keeps standard rates and skips off-peak and incomplete rows", () => {
+	const table = parsePricing(PRICING_HTML);
+	assert.deepEqual(Object.keys(table).sort(), ["deepseek-v4.1-flash", "gpt-oss:120b"]);
+	assert.deepEqual(table["deepseek-v4.1-flash"], { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 });
+});
+
+test("costForModel matches cloud ids, tags, and legacy -cloud spelling", () => {
+	const table = parsePricing(PRICING_HTML);
+	assert.deepEqual(costForModel("deepseek-v4.1-flash:cloud", table), {
+		input: 0.3,
+		output: 1.2,
+		cacheRead: 0.006,
+		cacheWrite: 0,
+	});
+	assert.deepEqual(costForModel("deepseek-v4.1-flash:1017-cloud", table)?.input, 0.3);
+	assert.deepEqual(costForModel("gpt-oss:120b:cloud", table)?.cacheRead, 0.014);
+	assert.equal(costForModel("qwen3.5:397b:cloud", table), undefined);
+});
+
+test("buildModelEntry uses supplied pricing and defaults to free", () => {
+	const priced = buildModelEntry("deepseek-v4.1-flash:cloud", { capabilities: ["completion"] }, {
+		input: 0.3,
+		output: 1.2,
+		cacheRead: 0.006,
+		cacheWrite: 0,
+	});
+	assert.deepEqual(priced.cost, { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 });
+	assert.deepEqual(buildModelEntry("x", { capabilities: ["completion"] }).cost, FREE_COST);
 });

@@ -1,22 +1,14 @@
 {
   "mcpServers": {
     "home-assistant": {
-      "command": "/Users/eric/.local/bin/ha-mcp-proxy"
+      "command": "/Users/eric/.local/bin/ha-mcp-proxy",
+      "timeout": 20
     },
     "freecad": {
       "command": "uvx",
       "args": [
         "freecad-mcp"
       ]
-    },
-    "homedepot": {
-      "command": "node",
-      "args": [
-        "/Users/eric/.pi/agent/mcp-servers/mcp_homedepot/dist/index.js"
-      ],
-      "env": {
-        "HD_DEFAULT_STORE": "7011"
-      }
     },
     "blender": {
       "command": "uv",
@@ -28,21 +20,7 @@
       ]
     },
     "excalidraw": {
-      "command": "docker",
-      "args": [
-        "run",
-        "-i",
-        "--rm",
-        "--pull",
-        "never",
-        "--network",
-        "pi-services",
-        "-e",
-        "EXPRESS_SERVER_URL=http://pi-excalidraw-canvas:3000",
-        "-e",
-        "ENABLE_CANVAS_SYNC=true",
-        "pi-excalidraw-mcp:local"
-      ]
+      "command": "/Users/eric/.local/bin/excalidraw-mcp"
     },
     "wordcraft": {
       "command": "/Users/eric/.local/bin/wordcraft-cli",

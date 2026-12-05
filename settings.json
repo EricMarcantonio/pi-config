@@ -9,7 +9,12 @@
     "git:github.com/EricMarcantonio/pi-code",
     "git:github.com/marcantonio-dev/pi-claude-code@d5b5e04c314d3452d357174d16d10dda34daa2d2",
     "git:github.com/marcantonio-dev/ECC@c05b2d6614f62f6db0047669aa4eefb223d478f9",
-    "git:github.com/EricMarcantonio/skills",
+    {
+      "source": "git:github.com/EricMarcantonio/skills",
+      "skills": [
+        "!plugins/clean-code/skills/clean-code"
+      ]
+    },
     {
       "source": "git:github.com/marcantonio-dev/agent-browser@d52a5e90c372ec4710c69adc3837ac14bbd852aa",
       "skills": [
@@ -24,12 +29,28 @@
     },
     "git:github.com/obra/superpowers",
     "npm:pi-graft@0.1.2",
-    "git:git@github.com:EricMarcantonio/pi-ecc"
+    {
+      "source": "git:git@github.com:EricMarcantonio/pi-ecc",
+      "skills": [
+        "!skills/continuous-learning",
+        "!skills/eval-harness",
+        "!skills/security-review",
+        "!skills/strategic-compact"
+      ],
+      "prompts": [
+        "!prompts/build-fix.md",
+        "!prompts/checkpoint.md",
+        "!prompts/learn.md",
+        "!prompts/refactor-clean.md",
+        "!prompts/update-docs.md"
+      ]
+    }
   ],
   "webSearch": {
     "searxngUrl": "http://127.0.0.1:8888",
     "startCommand": "docker compose -f services/compose.yml up -d searxng"
   },
+  "lastChangelogVersion": "1.3.0",
   "webFetch": {
     "prompt": false
   }
